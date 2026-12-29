@@ -8,8 +8,8 @@ use std::{
 };
 
 use procherd::model::{
-    ExitReason, GcResult, LeasesResult, LogsResult, ReadinessStatus, RunStatus, StartResult,
-    StatusResult, StopResult, WaitResult,
+    ExitReason, GcResult, LeasesResult, LogStream, LogsResult, ReadinessStatus, RunStatus,
+    StartResult, StatusResult, StopResult, WaitResult,
 };
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
@@ -136,6 +136,38 @@ fn detached_run_can_be_reacquired_and_logs_are_cursor_bound() {
     });
     let status: StatusResult = parse_success(invoke(temp.path(), &["status", run_id]));
     assert_eq!(status.run.state.status, RunStatus::Exited);
+}
+
+#[test]
+fn logs_filter_stdout_and_stderr_after_exit() {
+    for emitted in [LogStream::Stdout, LogStream::Stderr] {
+        let temp = TempDir::new().unwrap();
+        let args: &[&str] = match emitted {
+            LogStream::Stdout => &["emit", "--chunks", "2"],
+            LogStream::Stderr => &["emit", "--chunks", "2", "--stderr"],
+        };
+        let start = start_fixture(temp.path(), args);
+        let run_id = &start.run.state.run_id;
+        let wait: WaitResult = parse_success(invoke(
+            temp.path(),
+            &["wait", run_id, "--for", "exit", "--timeout", "5s"],
+        ));
+        assert_eq!(wait.run.state.status, RunStatus::Exited);
+        assert_eq!(wait.run.state.exit.as_ref().unwrap().code, Some(0));
+
+        for (flag, stream) in [("stdout", LogStream::Stdout), ("stderr", LogStream::Stderr)] {
+            let logs: LogsResult =
+                parse_success(invoke(temp.path(), &["logs", run_id, "--stream", flag]));
+            assert!(logs.terminal);
+            assert_eq!(logs.dropped_bytes, 0);
+            if stream == emitted {
+                assert!(!logs.records.is_empty());
+                assert!(logs.records.iter().all(|record| record.stream == stream));
+            } else {
+                assert!(logs.records.is_empty());
+            }
+        }
+    }
 }
 
 #[test]
